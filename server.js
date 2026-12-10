@@ -80,15 +80,26 @@ async function seedCache(cache) {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${url} -> ${res.status}`);
     const remote = await res.json();
+    // Merge items: combine remote and local items, with local items taking precedence (newer)
+    const itemsBySlug = new Map();
+    if (remote.items?.length) {
+      remote.items.forEach((i) => itemsBySlug.set(i.slug, i));
+    }
+    if (cache.items?.length) {
+      cache.items.forEach((i) => itemsBySlug.set(i.slug, i));
+    }
+    // Start with remote stats, then overlay with newer local stats
+    const mergedStats = { ...(remote.stats || {}) };
+    for (const [slug, s] of Object.entries(cache.stats || {})) {
+      if (!mergedStats[slug] || s.fetchedAt > mergedStats[slug].fetchedAt) mergedStats[slug] = s;
+    }
+    
     const merged = {
-      items: remote.items?.length ? remote.items : cache.items,
-      stats: { ...(remote.stats || {}) },
+      items: Array.from(itemsBySlug.values()),
+      stats: mergedStats,
       drops: (remote.drops?.fetchedAt || 0) >= (cache.drops?.fetchedAt || 0) ? (remote.drops || {}) : cache.drops,
       wikiLinks: { ...(remote.wikiLinks || {}) },
     };
-    for (const [slug, s] of Object.entries(cache.stats || {})) {
-      if (!merged.stats[slug] || s.fetchedAt > merged.stats[slug].fetchedAt) merged.stats[slug] = s;
-    }
     for (const [slug, link] of Object.entries(cache.wikiLinks || {})) {
       if (!merged.wikiLinks[slug] || link.fetchedAt > merged.wikiLinks[slug].fetchedAt) merged.wikiLinks[slug] = link;
     }
@@ -625,7 +636,11 @@ const server = http.createServer(async (req, res) => {
 });
 
 async function start() {
-  useCache(await seedCache(readLocalCache()));
+  const cache = await seedCache(readLocalCache());
+  useCache(cache);
+  console.log(`Loaded cache: ${cache.items.length} items, ${Object.keys(cache.stats).length} with stats`);
+  const sensate = cache.items.filter(i => i.slug.includes('sensate'));
+  console.log(`Sensate items: ${sensate.length} in items, ${sensate.filter(i => cache.stats[i.slug]).length} have stats`);
   await save();
   server.listen(PORT, () => console.log(`http://localhost:${PORT}`));
   crawl({ refreshWiki: true });
